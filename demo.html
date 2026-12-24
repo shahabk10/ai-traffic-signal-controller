@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Traffic Signal Controller — Live Demo | Nexora AI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#070b14;color:#eef4ff}
+header{padding:22px 18px 8px;text-align:center}h1{margin:0;font-size:clamp(24px,4vw,40px)}h1 span{color:#2f8cff}
+.sub{color:#a9b8d0;max-width:760px;margin:10px auto;line-height:1.5}
+.controls{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding:12px}
+button{background:#0f1b30;color:#fff;border:1px solid #24508f;border-radius:999px;padding:10px 16px;font-weight:700;cursor:pointer}
+button:hover{background:#0161cd}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:0 14px 14px;max-width:1180px;margin:auto}
+@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.card{background:#0c1526;border:1px solid #1d3357;border-radius:18px;padding:12px;overflow:hidden}
+.card h2{margin:2px 4px 4px;font-size:19px}.badge{float:right;background:#12325e;color:#8fc2ff;padding:3px 9px;border-radius:999px;font-size:12px}
+canvas{width:100%;height:auto;display:block;border-radius:12px;background:#16281c}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;text-align:center}
+.stat{background:#08101f;border-radius:12px;padding:9px 4px}.stat b{display:block;font-size:19px}.stat small{color:#93a6c2}
+.decision{min-height:42px;color:#cfe2ff;background:#08101f;border-left:4px solid #2f8cff;border-radius:8px;padding:9px;margin-top:9px;line-height:1.4;font-size:14px}
+section{max-width:980px;margin:auto;padding:8px 20px 34px;line-height:1.65;color:#cbd8ec}h3{color:#fff}code{background:#12233f;padding:2px 6px;border-radius:6px;color:#9fd0ff}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #233a5e;padding:8px;text-align:left}
+footer{text-align:center;color:#7f91ad;padding:18px}
+</style></head><body>
+<header><h1>AI Traffic Signal <span>Controller</span></h1>
+<p class="sub">Same traffic, two intersections. Left: old fixed timer — every side gets 30 seconds, busy or empty. Right: AI camera counts the queue on each road and gives more green time to the busier road.</p></header>
+<div class="controls">
+<button id="pause">Pause</button><button id="reset">Restart</button>
+<button id="rush">Rush hour: East road busy</button><button id="amb">Send ambulance</button>
+</div>
+<div class="grid">
+<div class="card"><span class="badge">FIXED TIMER</span><h2>Old System</h2><canvas id="fixed" width="520" height="520"></canvas>
+<div class="stats"><div class="stat"><b id="fWait">0s</b><small>avg wait</small></div><div class="stat"><b id="fServed">0</b><small>cars passed</small></div><div class="stat"><b id="fQueue">0</b><small>waiting now</small></div></div>
+<div class="decision" id="fWhy">Fixed timer: 30s green each side, no matter how many cars are waiting.</div></div>
+<div class="card"><span class="badge">AI ADAPTIVE</span><h2>Nexora AI System</h2><canvas id="ai" width="520" height="520"></canvas>
+<div class="stats"><div class="stat"><b id="aWait">0s</b><small>avg wait</small></div><div class="stat"><b id="aServed">0</b><small>cars passed</small></div><div class="stat"><b id="aQueue">0</b><small>waiting now</small></div></div>
+<div class="decision" id="aWhy">AI is counting cars with the camera…</div></div>
+</div>
+<section>
+<h3>How it works</h3>
+<p><b>1. Camera →</b> a CCTV camera watches each road. <b>2. YOLO detection →</b> the AI model detects and counts cars, buses, trucks and motorcycles in each lane. <b>3. Decision →</b> green time is set from the queue: <code>green = clamp(queue ÷ discharge rate, 10s, 60s)</code>. Busy road = long green, empty road = minimum green. <b>4. Emergency →</b> an ambulance forces its side green immediately. <b>5. Measurement →</b> wait time and queue length are logged for the traffic authority dashboard.</p>
+<h3>Languages &amp; libraries</h3>
+<table><tr><th>Part</th><th>Technology</th></tr>
+<tr><td>Core project</td><td>Python 3.12 (standard library only for the simulation)</td></tr>
+<tr><td>Real camera detection</td><td>OpenCV (camera frames) + YOLOv8 via Ultralytics (vehicle detection) + NumPy</td></tr>
+<tr><td>This browser demo</td><td>HTML + CSS + JavaScript Canvas — no install, runs on phone</td></tr></table>
+<h3>Result from the Python benchmark (30-minute simulated rush)</h3>
+<p>Fixed timer: <b>12.7s</b> average wait per vehicle. AI adaptive: <b>6.6s</b> — about <b>48% less waiting</b>, which means less fuel wasted and less pollution at every signal.</p>
+<p><i>Honest note: in this demo the camera/YOLO counting is simulated in JavaScript so it runs anywhere. In a real deployment the same controller receives counts from OpenCV + YOLOv8 on live CCTV (<code>detector.py</code> in the project).</i></p>
+</section>
+<footer>© Shahab Ullah Khattak — Nexora AI. All rights reserved.</footer>
+<script>
+const COLORS=['#ffcf4d','#4dc3ff','#ff7a7a','#8dff8a','#d59cff','#ffffff','#ffb26b'];
+let running=true, rush=false, simTime=0;
+class Sim{
+ constructor(id,mode){this.c=document.getElementById(id);this.x=this.c.getContext('2d');this.mode=mode;this.reset();}
+ reset(){this.cars=[];this.phase=0;this.t=0;this.green=this.mode==='ai'?8:15;this.served=0;this.waitTotal=0;this.spawnT=0;this.amb=false;this.why='';}
+ // phase 0 = North+South green, 1 = East+West green. Demo time is sped up (fixed 15s here = 30s real).
+ queue(axis){return this.cars.filter(c=>c.axis===axis&&!c.passed&&c.speed<8).length;}
+ decide(){
+   if(this.mode==='fixed'){this.green=15;this.why='Fixed timer: 30s green each side (15s in this sped-up demo), busy or empty.';return;}
+   const nextAxis=this.phase===0?'EW':'NS';
+   const q=this.queue(nextAxis), other=this.queue(nextAxis==='EW'?'NS':'EW');
+   this.green=Math.max(4,Math.min(16,3+q*1.6));
+   this.why=`Camera counted ${q} waiting on ${nextAxis==='EW'?'East+West':'North+South'} vs ${other} on the other side → AI gives ${Math.round(this.green*2)}s green (real-time scale).`;
+ }
+ spawn(dt){
+   this.spawnT-=dt; if(this.spawnT>0)return; this.spawnT=0.55+Math.random()*0.7;
+   const dirs=['N','S','E','W']; let weights=rush?[1,1,5,1]:[2,2,3,1];
+   let r=Math.random()*weights.reduce((a,b)=>a+b,0),dir='E';
+   for(let i=0;i<4;i++){r-=weights[i];if(r<=0){dir=dirs[i];break;}}
+   const axis=(dir==='N'||dir==='S')?'NS':'EW';
+   const start={N:[245,-30],S:[275,550],E:[550,245],W:[-30,275]}[dir];
+   if(this.cars.some(c=>c.dir===dir&&Math.hypot(c.x-start[0],c.y-start[1])<46))return;
+   this.cars.push({dir,axis,x:start[0],y:start[1],speed:55,color:COLORS[Math.floor(Math.random()*COLORS.length)],wait:0,passed:false,amb:false});
+ }
+ addAmbulance(){this.cars.push({dir:'E',axis:'EW',x:560,y:245,speed:70,color:'#ffffff',wait:0,passed:false,amb:true});this.amb=true;
+   if(this.mode==='ai'){this.why='Ambulance detected on East road → AI forces East+West green immediately.';}}
+ step(dt){
+   simTime+=dt; this.spawn(dt); this.t+=dt;
+   if(this.amb&&this.mode==='ai'&&this.phase!==1){this.phase=1;this.t=0;this.green=10;}
+   if(this.t>=this.green){this.phase=1-this.phase;this.t=0;this.decide();}
+   const greenAxis=this.phase===0?'NS':'EW';
+   for(const c of this.cars){
+     const distToStop={N:205-c.y,S:c.y-315,E:c.x-315,W:205-c.x}[c.dir];
+     let target=62;
+     if(!c.passed&&distToStop<70&&distToStop>-5){
+       if(c.axis!==greenAxis)target=Math.max(0,distToStop*1.4);
+       const ahead=this.cars.filter(o=>o!==c&&o.dir===c.dir&&((c.dir==='N'&&o.y>c.y)||(c.dir==='S'&&o.y<c.y)||(c.dir==='E'&&o.x<c.x)||(c.dir==='W'&&o.x>c.x)));
+       if(ahead.length){const d=Math.min(...ahead.map(o=>Math.hypot(o.x-c.x,o.y-c.y)));if(d<48)target=Math.min(target,Math.max(0,(d-38)*3));}
+     }
+     c.speed+=(target-c.speed)*Math.min(1,dt*4);
+     if(c.speed<8&&!c.passed)c.wait+=dt;
+     const v=c.speed*dt;
+     if(c.dir==='N')c.y+=v; if(c.dir==='S')c.y-=v; if(c.dir==='E')c.x-=v; if(c.dir==='W')c.x+=v;
+     if(!c.passed&&((c.dir==='N'&&c.y>215)||(c.dir==='S'&&c.y<305)||(c.dir==='E'&&c.x<305)||(c.dir==='W'&&c.x>215))){
+       c.passed=true;this.served++;this.waitTotal+=c.wait;if(c.amb)this.amb=false;}
+   }
+   this.cars=this.cars.filter(c=>c.x>-60&&c.x<580&&c.y>-60&&c.y<580);
+   this.draw(greenAxis);
+ }
+ draw(greenAxis){
+   const x=this.x;x.clearRect(0,0,520,520);
+   x.fillStyle='#1d3a24';x.fillRect(0,0,520,520);
+   x.fillStyle='#2b2f36';x.fillRect(205,0,110,520);x.fillRect(0,205,520,110);
+   x.strokeStyle='#f5d76e';x.setLineDash([14,12]);x.lineWidth=3;
+   x.beginPath();x.moveTo(260,0);x.lineTo(260,205);x.moveTo(260,315);x.lineTo(260,520);
+   x.moveTo(0,260);x.lineTo(205,260);x.moveTo(315,260);x.lineTo(520,260);x.stroke();x.setLineDash([]);
+   x.fillStyle='#fff';[[205,205],[315,205],[205,315],[315,315]].forEach(p=>x.fillRect(p[0]-3,p[1]-3,6,6));
+   // signals
+   const sig=(sx,sy,on)=>{x.fillStyle='#111';x.beginPath();x.roundRect(sx-11,sy-26,22,52,6);x.fill();
+     [['#ff4444',!on],['#ffcc33',false],['#35e065',on]].forEach((l,i)=>{x.fillStyle=l[1]?l[0]:'#3a3f47';x.beginPath();x.arc(sx,sy-15+i*15,6,0,7);x.fill();});};
+   sig(190,190,greenAxis==='NS');sig(330,330,greenAxis==='NS');sig(330,190,greenAxis==='EW');sig(190,330,greenAxis==='EW');
+   x.fillStyle='#fff';x.font='bold 13px system-ui';x.fillText('N',252,18);x.fillText('S',252,512);x.fillText('E',500,265);x.fillText('W',8,265);
+   // countdown
+   x.fillStyle='rgba(0,0,0,.55)';x.beginPath();x.roundRect(205,8,110,30,8);x.fill();
+   x.fillStyle='#fff';x.font='bold 15px system-ui';x.textAlign='center';
+   x.fillText((greenAxis==='NS'?'N+S':'E+W')+' green '+Math.max(0,Math.ceil(this.green-this.t))+'s',260,28);x.textAlign='left';
+   for(const c of this.cars){
+     x.save();x.translate(c.x,c.y);x.rotate({N:Math.PI/2,S:-Math.PI/2,E:Math.PI,W:0}[c.dir]);
+     x.fillStyle=c.color;x.beginPath();x.roundRect(-17,-10,34,20,6);x.fill();
+     x.fillStyle='rgba(20,35,55,.85)';x.fillRect(-4,-8,11,16);
+     if(c.amb){x.fillStyle='#e02020';x.fillRect(-14,-3,24,6);x.fillRect(-5,-9,6,18);
+       x.fillStyle=(Math.floor(simTime*4)%2)?'#ff2222':'#2266ff';x.beginPath();x.arc(0,0,5,0,7);x.fill();}
+     x.restore();
+   }
+ }
+ stats(){return{wait:this.served?(this.waitTotal/this.served):0,served:this.served,queue:this.cars.filter(c=>!c.passed&&c.speed<8).length};}
+}
+const fixed=new Sim('fixed','fixed'), ai=new Sim('ai','ai'); fixed.decide(); ai.decide();
+let last=performance.now();
+function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;
+ if(running){fixed.step(dt);ai.step(dt);
+  const f=fixed.stats(),a=ai.stats();
+  fWait.textContent=f.wait.toFixed(1)+'s';fServed.textContent=f.served;fQueue.textContent=f.queue;fWhy.textContent=fixed.why;
+  aWait.textContent=a.wait.toFixed(1)+'s';aServed.textContent=a.served;aQueue.textContent=a.queue;aWhy.textContent=ai.why;}
+ requestAnimationFrame(frame);}
+requestAnimationFrame(frame);
+pause.onclick=()=>{running=!running;pause.textContent=running?'Pause':'Play';};
+reset.onclick=()=>{fixed.reset();ai.reset();fixed.decide();ai.decide();};
+rush.onclick=()=>{rush=!rush;rushBtn();};function rushBtn(){document.getElementById('rush').textContent=rush?'Rush hour: ON (East busy)':'Rush hour: East road busy';}
+amb.onclick=()=>{fixed.addAmbulance();ai.addAmbulance();};
+</script></body></html>

@@ -1,0 +1,5 @@
+# Only needed for the REAL camera detector (detector.py).
+# The demo (traffic_ai.py) runs on the Python standard library alone.
+ultralytics
+opencv-python
+numpy
